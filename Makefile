@@ -2,7 +2,7 @@
 ARTIFACT = SmartClassroom
 .DEFAULT_GOAL := all
 
-.PHONY: all sensor-test concurrency-demo lifecycle-test \
+.PHONY: all sensor-test concurrency-demo lifecycle-test telemetry \
         broker client event-client check-build clean rebuild
 
 PLATFORM ?= x86_64
@@ -15,6 +15,7 @@ TARGET = $(OUTPUT_DIR)/$(ARTIFACT)
 BROKER_TARGET = $(OUTPUT_DIR)/ipc_security_broker
 CLIENT_TARGET = $(OUTPUT_DIR)/ipc_client_test
 EVENT_CLIENT_TARGET = $(OUTPUT_DIR)/ipc_event_client_test
+TELEMETRY_TARGET = $(OUTPUT_DIR)/telemetry_genai_client
 
 CC = qcc -Vgcc_nto$(PLATFORM)
 CXX = q++ -Vgcc_nto$(PLATFORM)_cxx
@@ -23,6 +24,7 @@ LD = $(CC)
 INCLUDES += -Isrc/sensor
 INCLUDES += -Isrc/actuator
 INCLUDES += -Isrc/ipc
+INCLUDES += -Isrc/telemetry
 
 LIBS += -lsocket
 
@@ -44,7 +46,7 @@ rwildcard = $(wildcard $(addprefix $1/*.,$2)) \
             $(foreach d,$(wildcard $1/*),$(call rwildcard,$d,$2))
 
 # Main application: exclude tests and standalone IPC programs.
-SRCS = $(filter-out src/test/% src/ipc/%,$(call rwildcard,src,c))
+SRCS = $(filter-out src/test/% src/ipc/% src/telemetry/%,$(call rwildcard,src,c))
 OBJS = $(addprefix $(OUTPUT_DIR)/,$(addsuffix .o,$(basename $(SRCS))))
 
 # Member 1 sensor test
@@ -71,6 +73,12 @@ CLIENT_OBJS = $(OUTPUT_DIR)/src/ipc/ipc_client_test.o
 # IPC event client
 EVENT_CLIENT_OBJS = $(OUTPUT_DIR)/src/ipc/ipc_event_client_test.o
 
+# Member 4 telemetry / host bridge process
+TELEMETRY_OBJS = $(OUTPUT_DIR)/src/telemetry/telemetry_client.o \
+                 $(OUTPUT_DIR)/src/telemetry/host_bridge.o \
+                 $(OUTPUT_DIR)/src/telemetry/stress_fault.o \
+                 $(OUTPUT_DIR)/src/ipc/ipc_security.o
+
 # Compilation rule
 $(OUTPUT_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -80,7 +88,7 @@ $(OUTPUT_DIR)/%.o: %.c
 $(TARGET): $(OBJS)
 	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(OBJS) $(LIBS_all) $(LIBS)
 
-all: $(TARGET) $(BROKER_TARGET)
+all: $(TARGET) $(BROKER_TARGET) $(TELEMETRY_TARGET)
 
 # Sensor test
 sensor-test: $(TEST_TARGET)
@@ -118,8 +126,14 @@ event-client: $(EVENT_CLIENT_TARGET)
 $(EVENT_CLIENT_TARGET): $(EVENT_CLIENT_OBJS)
 	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(EVENT_CLIENT_OBJS) $(LIBS_all) $(LIBS)
 
+# Telemetry / analytics client
+telemetry: $(TELEMETRY_TARGET)
+
+$(TELEMETRY_TARGET): $(TELEMETRY_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(TELEMETRY_OBJS) $(LIBS_all) $(LIBS)
+
 # Build all programs without running them
-check-build: all sensor-test concurrency-demo lifecycle-test broker client event-client
+check-build: all sensor-test concurrency-demo lifecycle-test broker client event-client telemetry
 
 clean:
 	rm -rf $(OUTPUT_DIR)
@@ -134,3 +148,4 @@ rebuild: clean all
 -include $(BROKER_OBJS:%.o=%.d)
 -include $(CLIENT_OBJS:%.o=%.d)
 -include $(EVENT_CLIENT_OBJS:%.o=%.d)
+-include $(TELEMETRY_OBJS:%.o=%.d)
