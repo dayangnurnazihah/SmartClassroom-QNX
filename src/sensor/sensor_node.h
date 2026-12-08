@@ -28,6 +28,7 @@ typedef struct {
 
 typedef struct {
     unsigned releases, generated, skipped, rejected, published, dropped;
+    unsigned discarded_on_stop;
     unsigned anomaly_pulses, invalid_pulses, pulse_errors;
     unsigned deadline_misses, budget_overruns;
     double max_work_ms, max_response_ms, max_release_lateness_ms;
@@ -40,7 +41,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t available;
     struct timespec heartbeat;
-    int finished, failed;
+    int finished, failed, stop_requested;
     int anomaly_coid;      /* Borrowed connection; caller owns it. */
     int inject_faults;
     unsigned total_releases;
@@ -50,12 +51,17 @@ typedef struct {
 /* Return 0 on success or a POSIX error number on failure. */
 int sensor_init(SensorNode *node, int anomaly_coid,
                 unsigned total_releases, int inject_faults);
-/* Pass &node to pthread_create; returns after total_releases timer events. */
+/* Returns after total_releases events, a stop request, or a runtime failure. */
 void *sensor_thread(void *arg);
-/* Blocking consumer API: 1 = reading, 0 = finished, -1 = producer failed. */
+/* Blocking consumer API: 1 = reading, 0 = finished/stopped, -1 = failed. */
 int sensor_pop(SensorNode *node, SensorData *out);
 /* Watchdog API: returns milliseconds since the last generated raw sample. */
 double sensor_heartbeat_age_ms(SensorNode *node);
+/* Cooperative stop: wake consumers immediately; producer checks every period.
+ * Discard queued readings so the actuator cannot apply stale commands. */
+void sensor_request_stop(SensorNode *node);
+/* Thread-safe snapshot: nonzero once finished, failed, or stopped. */
+int sensor_is_done(SensorNode *node);
 /* Read stats and destroy only AFTER all users of node have been joined. */
 void sensor_print_summary(const SensorNode *node);
 void sensor_destroy(SensorNode *node);

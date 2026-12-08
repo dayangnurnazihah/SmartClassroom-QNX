@@ -1,0 +1,42 @@
+
+# Build directories
+build/
+Debug/
+Release/
+
+# Compiled object files
+*.o
+*.obj
+*.d
+
+# Compiled libraries and executables
+*.a
+*.so
+*.exe
+*.elf
+
+# Eclipse / QNX Momentics workspace metadata
+.metadata/
+
+# Virtual machine files
+*.vdi
+*.vmdk
+*.vbox
+*.vbox-prev
+
+# Python cache and virtual environments
+__pycache__/
+*.pyc
+.venv/
+
+# Environment variables and secrets
+.env
+.env.local
+
+# Temporary files
+*.tmp
+*.bak
+
+# Operating system files
+.DS_Store
+Thumbs.db

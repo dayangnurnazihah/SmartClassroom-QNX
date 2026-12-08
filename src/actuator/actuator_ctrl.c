@@ -1,249 +1,199 @@
 /* MEMBER 2 PRODUCTION MODULE -- Hard Real-Time Actuator & Safety Lead
  * QNX Neutrino SDP 8.0, C/POSIX threads, SCHED_FIFO, PI mutex.
- *
- * Consumes SensorData produced by Member 1 (sensor_node.c) through the
- * blocking API sensor_pop(). Makes hard real-time ventilation/warning
- * decisions, logs WCET and response time, and runs a liveness watchdog.
- *
- * Two run modes:
- *   MODE_RESOLVED : PI mutex, short critical sections (QNX resolution run)
- *   MODE_BASELINE : plain mutex + artificial long hold to force priority
- *                   inversion / unbounded blocking (baseline run)
+ * Consumes Member 1 readings through sensor_pop(). No second ring consumer.
+ * Baseline selects PRIO_NONE; resolved selects PRIO_INHERIT. The separate
+ * TEST ONLY concurrency_demo provides controlled contention, rather than
+ * adding an arbitrary sleep and labelling it priority inversion.
  */
 #include "actuator_ctrl.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sched.h>
-#include <stdlib.h>
-#include <unistd.h>
-#include <stdint.h>
-
-/* Watchdog internal pulse codes (private to Member 2) */
-#define WD_PULSE_LIVENESS  (_PULSE_CODE_MINAVAIL + 40)
-#define WD_PULSE_TIMEOUT   (_PULSE_CODE_MINAVAIL + 41)
 
 static double elapsed_ms(struct timespec a, struct timespec b) {
-    return (b.tv_sec - a.tv_sec) * 1000.0 +
-           (b.tv_nsec - a.tv_nsec) / 1000000.0;
+    return (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1000000.0;
 }
-
-static void update_max(double *max, double v) {
-    if (v > *max) *max = v;
+static void update_max(double *max, double value) {
+    if (value > *max) *max = value;
 }
-
-static void set_fifo(int priority, const char *name) {
+static int set_fifo(int priority, const char *name) {
     struct sched_param p = { .sched_priority = priority };
     int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);
-    if (rc != 0) {
-        fprintf(stderr, "[%s] pthread_setschedparam: %s\n",
-                name, strerror(rc));
-        /* Do not exit: baseline runs may deliberately inherit other prio. */
-    } else {
-        printf("[%s] SCHED_FIFO priority %d\n", name, priority);
-    }
+    if (rc) fprintf(stderr, "[%s] SCHED_FIFO failed: %s\n", name, strerror(rc));
+    else printf("[%s] SCHED_FIFO priority %d\n", name, priority);
+    return rc;
 }
 
-/* ------------------------------------------------------------------ */
-/* Small, bounded "hardware" work for the actuator.                    */
-/* Budget: ACTUATOR_BUDGET_MS. Keep it deterministic and short.        */
-/* ------------------------------------------------------------------ */
-static void apply_actuator(int ventilation, int warning, RunMode mode) {
-    /* Simulated device write: a few hundred us of deterministic busy work.
-     * In MODE_BASELINE we deliberately hold the lock longer to expose
-     * priority inversion (see process_reading). */
-    volatile unsigned spin = mode == MODE_BASELINE ? 200000u : 20000u;
-    for (volatile unsigned i = 0; i < spin; i++) { }
-    if (ventilation) { /* would write GPIO/PWM here */ }
-    if (warning)     { /* would raise alarm */           }
-}
-
-/* ------------------------------------------------------------------ */
-/* Control decision for one reading. Pure function: no locking.        */
-/* ------------------------------------------------------------------ */
-static void decide(const SensorData *d, int *vent, int *warn) {
-    *vent = (d->co2 >= CO2_VENTILATE_PPM) ||
-            (d->temperature >= TEMP_VENTILATE_C);
-    *warn = (d->co2 >= CO2_WARNING_PPM) || d->anomaly;
-}
-
-/* ------------------------------------------------------------------ */
-/* Process one reading with timing instrumentation.                    */
-/* MODE_BASELINE: hold stats_mutex across apply_actuator() to create   */
-/* a long critical section -> if watchdog (lower prio) blocks on this  */
-/* mutex it cannot run; if actuator (high prio) waits on it while a    */
-/* medium-prio task runs, we get classic priority inversion.           */
-/* ------------------------------------------------------------------ */
-static void process_reading(ActuatorCtrl *act, const SensorData *d) {
-    struct timespec work_start, work_end, block_start, block_end;
-    clock_gettime(CLOCK_MONOTONIC, &block_start);
-
-    /* Blocking wait for data happened in sensor_pop() before this call;
-     * measure the tail of the wait here for clarity. */
-    clock_gettime(CLOCK_MONOTONIC, &block_end);
-    double block_ms = elapsed_ms(block_start, block_end);
-
-    int vent = 0, warn = 0;
-    decide(d, &vent, &warn);
-
-    clock_gettime(CLOCK_MONOTONIC, &work_start);
-
-    /* Critical section: update shared stats (and in baseline mode, also
-     * simulate the actuator device write inside the lock -> long CS).   */
+void actuator_request_stop(ActuatorCtrl *act) {
+    atomic_store(&act->failed, 1);
+    atomic_store(&act->stop, 1);
     pthread_mutex_lock(&act->stats_mutex);
+    /* Simulation fail-safe: ventilate and warn on sensor failure.
+     * The stop latch prevents later readings from overwriting this state. */
+    act->ventilation = 1;
+    act->warning = 1;
+    pthread_mutex_unlock(&act->stats_mutex);
+    sensor_request_stop(act->sensor);
+}
 
-    if (act->mode == MODE_BASELINE) {
-        /* Long hold: exposes inversion when watchdog contends. */
-        struct timespec hold_start, hold_end;
-        clock_gettime(CLOCK_MONOTONIC, &hold_start);
-        do {
-            usleep(1000); /* 1 ms chunks: simulates slow device driver */
-            clock_gettime(CLOCK_MONOTONIC, &hold_end);
-        } while (elapsed_ms(hold_start, hold_end) < 15.0); /* ~15 ms hold */
+static int process_reading(ActuatorCtrl *act, const SensorData *d, double wait_ms) {
+    struct timespec start, end, cpu_start, cpu_end;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1 ||
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start) == -1) return errno;
+    int vent = d->co2 >= CO2_VENTILATE_PPM || d->temperature >= TEMP_VENTILATE_C;
+    int warn = d->co2 >= CO2_WARNING_PPM || d->anomaly;
+    pthread_mutex_lock(&act->stats_mutex);
+    if (atomic_load(&act->stop)) {
+        act->stats.discarded_after_pop++;
+        pthread_mutex_unlock(&act->stats_mutex);
+        return 0;
     }
-
-    apply_actuator(vent, warn, act->mode);
-
+    /* Simulated device write; no fabricated busy loop or timing guarantee. */
+    act->ventilation = vent;
+    act->warning = warn;
+    if (clock_gettime(CLOCK_MONOTONIC, &end) == -1 ||
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end) == -1) {
+        int error = errno;
+        pthread_mutex_unlock(&act->stats_mutex);
+        return error;
+    }
+    double cpu = elapsed_ms(cpu_start, cpu_end);
+    double wall = elapsed_ms(start, end);
+    double response = elapsed_ms(d->timestamp, end);
     act->stats.processed++;
-    if (vent) act->stats.ventilation_on++;
-    if (warn) act->stats.warnings++;
-
+    act->stats.ventilation_on += vent;
+    act->stats.warnings += warn;
+    update_max(&act->stats.max_exec_ms, cpu);
+    update_max(&act->stats.max_wall_ms, wall);
+    update_max(&act->stats.max_response_ms, response);
+    update_max(&act->stats.max_block_ms, wait_ms);
+    if (cpu > ACTUATOR_BUDGET_MS) act->stats.budget_overruns++;
+    if (response > ACTUATOR_DEADLINE_MS) act->stats.deadline_misses++;
     pthread_mutex_unlock(&act->stats_mutex);
-
-    clock_gettime(CLOCK_MONOTONIC, &work_end);
-
-    double exec_ms     = elapsed_ms(work_start, work_end);
-    double response_ms = elapsed_ms(d->timestamp, work_end);
-
-    /* Timing bookkeeping under a SHORT lock (or without, if solo). */
-    pthread_mutex_lock(&act->stats_mutex);
-    update_max(&act->stats.max_exec_ms, exec_ms);
-    update_max(&act->stats.max_response_ms, response_ms);
-    update_max(&act->stats.max_block_ms, block_ms);
-    if (response_ms > ACTUATOR_DEADLINE_MS) act->stats.deadline_misses++;
-    if (exec_ms > ACTUATOR_BUDGET_MS)       act->stats.budget_overruns++;
-    pthread_mutex_unlock(&act->stats_mutex);
-
-    /* Human-readable trace (buffered line-buffered by main). */
+    /* Console output and bookkeeping are outside the measured control path. */
     printf("[ACTUATOR] #%d T=%d C CO2=%d ppm occ=%d | vent=%s warn=%s\n",
            d->id, d->temperature, d->co2, d->occupancy,
            vent ? "ON" : "OFF", warn ? "YES" : "no");
-    printf("[ACTUATOR][TIMING] exec=%.3f ms (budget %.1f) "
-           "response=%.3f ms (deadline %.1f) %s\n",
-           exec_ms, (double)ACTUATOR_BUDGET_MS,
-           response_ms, (double)ACTUATOR_DEADLINE_MS,
-           response_ms <= ACTUATOR_DEADLINE_MS ? "MET" : "MISSED");
-    fflush(stdout);
+    printf("[ACTUATOR][TIMING] cpu=%.3f ms wall=%.3f ms sample-to-output=%.3f ms %s\n",
+           cpu, wall, response, response <= ACTUATOR_DEADLINE_MS ? "MET" : "MISSED");
+    return 0;
 }
 
-/* ------------------------------------------------------------------ */
 int actuator_init(ActuatorCtrl *act, SensorNode *sensor,
                   RunMode mode, int watchdog_chid, int watchdog_coid) {
-    if (!act || !sensor) return EINVAL;
+    if (!act || !sensor || watchdog_chid < 0 || watchdog_coid < 0) return EINVAL;
     memset(act, 0, sizeof(*act));
-    act->sensor        = sensor;
-    act->mode          = mode;
+    atomic_init(&act->stop, 0);
+    atomic_init(&act->failed, 0);
+    act->sensor = sensor;
+    act->mode = mode;
     act->watchdog_chid = watchdog_chid;
     act->watchdog_coid = watchdog_coid;
-
     pthread_mutexattr_t attr;
     int rc = pthread_mutexattr_init(&attr);
     if (rc) return rc;
-
-    /* Priority inheritance: the KEY QNX resolution primitive. Member 1
-     * already set PI on the data mutex; here we protect stats with PI too
-     * so the watchdog (prio 15) cannot invert the actuator (prio 30).   */
-    rc = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+    rc = pthread_mutexattr_setprotocol(&attr, mode == MODE_BASELINE
+                                      ? PTHREAD_PRIO_NONE : PTHREAD_PRIO_INHERIT);
     if (!rc) rc = pthread_mutex_init(&act->stats_mutex, &attr);
     pthread_mutexattr_destroy(&attr);
     return rc;
 }
 
-/* ------------------------------------------------------------------ */
 void *actuator_thread(void *arg) {
     ActuatorCtrl *act = arg;
-    set_fifo(ACTUATOR_PRIORITY, "ACTUATOR");
-
-    SensorData d;
-    int r;
-    while (!act->stop && (r = sensor_pop(act->sensor, &d)) == 1) {
-        process_reading(act, &d);
+    if (set_fifo(ACTUATOR_PRIORITY, "ACTUATOR")) {
+        actuator_request_stop(act); return NULL;
     }
-    if (r == -1) {
-        fprintf(stderr, "[ACTUATOR] sensor_pop failed; producer died\n");
-        act->stop = 1;
+    while (!atomic_load(&act->stop)) {
+        SensorData d;
+        struct timespec before, after;
+        if (clock_gettime(CLOCK_MONOTONIC, &before) == -1) {
+            actuator_request_stop(act); break;
+        }
+        int result = sensor_pop(act->sensor, &d);
+        if (result < 0) { actuator_request_stop(act); break; }
+        if (!result) break;
+        if (clock_gettime(CLOCK_MONOTONIC, &after) == -1 ||
+            process_reading(act, &d, elapsed_ms(before, after))) {
+            actuator_request_stop(act); break;
+        }
     }
-    printf("[ACTUATOR] exiting (processed=%u)\n", act->stats.processed);
+    /* Normal EOF also ends the watchdog, after the buffer has been drained. */
+    atomic_store(&act->stop, 1);
+    printf("[ACTUATOR] exiting\n");
     return NULL;
 }
 
-/* ------------------------------------------------------------------ */
-/* WATCHDOG: lowest-prio liveness monitor. If sensor heartbeat exceeds
- * WATCHDOG_TIMEOUT_MS, send a TIMEOUT pulse (and set stop). Under
- * MODE_BASELINE with a plain mutex this thread can be starved -> the
- * timeout fires late, demonstrating the safety hazard.                */
-/* ------------------------------------------------------------------ */
+static int send_watchdog_pulse(ActuatorCtrl *act, int code, int age) {
+    if (MsgSendPulse(act->watchdog_coid, SENSOR_PULSE_PRIORITY, code, age) != -1)
+        return 0;
+    perror("watchdog MsgSendPulse");
+    pthread_mutex_lock(&act->stats_mutex);
+    act->stats.pulse_errors++;
+    pthread_mutex_unlock(&act->stats_mutex);
+    actuator_request_stop(act);
+    return -1;
+}
+
 void *watchdog_thread(void *arg) {
     ActuatorCtrl *act = arg;
-    set_fifo(WATCHDOG_PRIORITY, "WATCHDOG");
-
+    if (set_fifo(WATCHDOG_PRIORITY, "WATCHDOG")) {
+        actuator_request_stop(act); return NULL;
+    }
     struct timespec next;
-    clock_gettime(CLOCK_MONOTONIC, &next);
-
-    while (!act->stop) {
+    if (clock_gettime(CLOCK_MONOTONIC, &next) == -1) {
+        actuator_request_stop(act); return NULL;
+    }
+    while (!atomic_load(&act->stop)) {
         next.tv_nsec += WATCHDOG_PERIOD_MS * 1000000L;
-        if (next.tv_nsec >= 1000000000L) {
-            next.tv_sec++;
-            next.tv_nsec -= 1000000000L;
-        }
-
-        /* Sleep until next check (absolute, drift-free). */
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
-                               &next, NULL) == EINTR) { }
-
+        if (next.tv_nsec >= 1000000000L) { next.tv_sec++; next.tv_nsec -= 1000000000L; }
+        int rc;
+        do { rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL); }
+        while (rc == EINTR);
+        if (rc) { actuator_request_stop(act); break; }
+        if (atomic_load(&act->stop) || sensor_is_done(act->sensor)) break;
         double age = sensor_heartbeat_age_ms(act->sensor);
-        if (age > (double)WATCHDOG_TIMEOUT_MS) {
-            printf("[WATCHDOG] TIMEOUT: heartbeat age %.1f ms > %d ms\n",
+        if (age < 0) { actuator_request_stop(act); break; }
+        if (age > WATCHDOG_TIMEOUT_MS) {
+            pthread_mutex_lock(&act->stats_mutex);
+            act->stats.timeouts++;
+            pthread_mutex_unlock(&act->stats_mutex);
+            /* Apply fail-safe locally even if event delivery later fails. */
+            actuator_request_stop(act);
+            printf("[WATCHDOG] TIMEOUT: heartbeat age %.1f ms > %d ms; FAIL-SAFE vent=ON warn=YES\n",
                    age, WATCHDOG_TIMEOUT_MS);
-            if (act->watchdog_coid >= 0) {
-                MsgSendPulse(act->watchdog_coid, WATCHDOG_PRIORITY,
-                             WD_PULSE_TIMEOUT, (int)age);
-            }
-            act->stop = 1;   /* Signal main/actuator to unwind. */
+            send_watchdog_pulse(act, WD_PULSE_TIMEOUT, (int)age);
             break;
-        } else {
-            /* Liveness proof pulse (optional, low priority). */
-            if (act->watchdog_coid >= 0) {
-                MsgSendPulse(act->watchdog_coid, WATCHDOG_PRIORITY,
-                             WD_PULSE_LIVENESS, (int)age);
-            }
         }
+        if (send_watchdog_pulse(act, WD_PULSE_LIVENESS, (int)age)) break;
     }
     printf("[WATCHDOG] exiting\n");
     return NULL;
 }
 
-/* ------------------------------------------------------------------ */
 void actuator_print_summary(const ActuatorCtrl *act) {
     const ActuatorStats *s = &act->stats;
     printf("\n===== MEMBER 2 ACTUATOR / WATCHDOG SUMMARY (%s) =====\n",
            act->mode == MODE_BASELINE ? "BASELINE" : "RESOLVED");
-    printf("Readings processed      : %u\n", s->processed);
-    printf("Ventilation ON events   : %u\n", s->ventilation_on);
-    printf("Warnings raised         : %u\n", s->warnings);
-    printf("Max observed WCET       : %.3f ms (budget %.1f)\n",
-           s->max_exec_ms, (double)ACTUATOR_BUDGET_MS);
-    printf("Max observed response   : %.3f ms (deadline %.1f)\n",
-           s->max_response_ms, (double)ACTUATOR_DEADLINE_MS);
-    printf("Max observed block time : %.3f ms\n", s->max_block_ms);
-    printf("Deadline misses         : %u\n", s->deadline_misses);
-    printf("Budget overruns         : %u\n", s->budget_overruns);
-    printf("Verdict                 : %s\n",
-           (s->deadline_misses || s->budget_overruns)
-               ? "NOT SATISFACTORY" : "TIMING TARGETS MET");
+    printf("Readings processed: %u | ventilation ON decisions: %u | warnings: %u\n",
+           s->processed, s->ventilation_on, s->warnings);
+    printf("Max observed control CPU: %.3f ms (budget %d ms; not proven WCET)\n",
+           s->max_exec_ms, ACTUATOR_BUDGET_MS);
+    printf("Max control wall time: %.3f ms | sample-to-output: %.3f ms (deadline %d ms)\n",
+           s->max_wall_ms, s->max_response_ms, ACTUATOR_DEADLINE_MS);
+    printf("Max sensor_pop wait: %.3f ms (includes idle waiting; not mutex blocking)\n",
+           s->max_block_ms);
+    printf("Deadline misses: %u | CPU budget overruns: %u | watchdog timeouts: %u | pulse errors: %u\n",
+           s->deadline_misses, s->budget_overruns, s->timeouts, s->pulse_errors);
+    printf("Final simulated outputs: vent=%s warn=%s\n",
+           act->ventilation ? "ON" : "OFF", act->warning ? "YES" : "no");
+    printf("Readings discarded after pop on stop: %u\n", s->discarded_after_pop);
+    printf("Actuator status: %s\n", atomic_load(&act->failed)
+           ? "FAULT / FAIL-SAFE (see integration test result)"
+           : s->deadline_misses || s->budget_overruns ? "TIMING TARGET MISSED" : "CONTROL TIMING TARGETS MET");
 }
 
-/* ------------------------------------------------------------------ */
 void actuator_destroy(ActuatorCtrl *act) {
     if (!act) return;
     pthread_mutex_destroy(&act->stats_mutex);

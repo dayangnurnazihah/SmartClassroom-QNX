@@ -5,11 +5,12 @@
 #include <pthread.h>
 #include <time.h>
 #include <sys/neutrino.h>
+#include <stdatomic.h>
 
 /* ---- Shared timing parameters (align with Member 1's header) ---- */
 #define ACTUATOR_PRIORITY       30          /* Highest SCHED_FIFO priority */
 #define ACTUATOR_DEADLINE_MS    SENSOR_DEADLINE_MS   /* 100 ms relative D_i */
-#define ACTUATOR_BUDGET_MS      5           /* C_i: worst-case control work */
+#define ACTUATOR_BUDGET_MS      5           /* Proposed CPU budget, not proven WCET */
 #define WATCHDOG_PRIORITY       15          /* Below sensor; must not starve */
 #define WATCHDOG_PERIOD_MS      200         /* liveness check period */
 #define WATCHDOG_TIMEOUT_MS     500         /* > 2.5 periods since heartbeat */
@@ -18,11 +19,13 @@
 #define CO2_VENTILATE_PPM       1000
 #define CO2_WARNING_PPM         1400
 #define TEMP_VENTILATE_C        30
+#define WD_PULSE_LIVENESS  (_PULSE_CODE_MINAVAIL + 40)
+#define WD_PULSE_TIMEOUT   (_PULSE_CODE_MINAVAIL + 41)
 
 /* Fault-injection / baseline switches (set at runtime via argv) */
 typedef enum {
-    MODE_RESOLVED = 0,   /* QNX-correct: PI mutex, bounded sections */
-    MODE_BASELINE = 1    /* Deliberately broken: plain mutex + long CS */
+    MODE_RESOLVED = 0,   /* PI mutex, bounded sections */
+    MODE_BASELINE = 1    /* No PI; controlled contention is in concurrency_demo */
 } RunMode;
 
 typedef struct {
@@ -31,16 +34,20 @@ typedef struct {
     unsigned budget_overruns;
     unsigned ventilation_on;
     unsigned warnings;
-    double   max_exec_ms;      /* WCET observed (C_i)          */
-    double   max_response_ms;  /* Release -> completion (D_i)  */
-    double   max_block_ms;     /* Time blocked on sensor_pop() */
+    double   max_exec_ms;      /* Observed thread CPU time, not a WCET proof */
+    double   max_wall_ms;      /* Control entry -> applied simulated output */
+    double   max_response_ms;  /* Actual sampling start -> applied output */
+    double   max_block_ms;     /* Whole sensor_pop call, including idle wait */
+    unsigned timeouts, pulse_errors, discarded_after_pop;
 } ActuatorStats;
 
 typedef struct {
     SensorNode       *sensor;      /* Borrowed; producer owns lifetime */
-    pthread_mutex_t   stats_mutex; /* Guards stats; also the PI demo    */
+    pthread_mutex_t   stats_mutex; /* Guards stats and simulated output state */
     ActuatorStats     stats;
-    volatile int      stop;        /* Set by watchdog or main on timeout */
+    atomic_int        stop;
+    atomic_int        failed;
+    int               ventilation, warning;
     RunMode           mode;
     int               watchdog_chid;   /* Channel for watchdog pulses   */
     int               watchdog_coid;   /* Self connection               */
@@ -55,6 +62,8 @@ void *actuator_thread(void *arg);
 
 /* pthread entry: watchdog. Sends pulses to watchdog_coid if heartbeat stale. */
 void *watchdog_thread(void *arg);
+/* Failure path: latch fail-safe outputs, wake consumer and stop producer. */
+void actuator_request_stop(ActuatorCtrl *act);
 
 /* Print the WCET/timing report. Call AFTER actuator + watchdog joined. */
 void actuator_print_summary(const ActuatorCtrl *act);

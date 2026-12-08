@@ -1,4 +1,6 @@
 ARTIFACT = SmartClassroom
+.DEFAULT_GOAL := all
+.PHONY: all sensor-test concurrency-demo lifecycle-test check-build clean rebuild
 
 #Build architecture/variant string, possible values: x86, armv7le, etc...
 PLATFORM ?= x86_64
@@ -22,8 +24,8 @@ LD = $(CC)
 INCLUDES += -Isrc/sensor
 INCLUDES += -Isrc/actuator
 
-# Link the POSIX threads and QNX socket libraries
-LIBS += -lpthread -lsocket
+# QNX provides POSIX threads in libc (linked automatically by qcc).
+LIBS += -lsocket
 
 #Compiler flags for build profiles
 CCFLAGS_release += -O2
@@ -46,7 +48,13 @@ DEPS = -Wp,-MMD,$(@:%.o=%.d),-MT,$@
 rwildcard = $(wildcard $(addprefix $1/*.,$2)) $(foreach d,$(wildcard $1/*),$(call rwildcard,$d,$2))
 
 #Source list
-SRCS = $(call rwildcard, src, c)
+SRCS = $(filter-out src/test/%,$(call rwildcard, src, c))
+TEST_TARGET = $(OUTPUT_DIR)/sensor_test
+TEST_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o $(OUTPUT_DIR)/src/test/sensor_test.o
+DEMO_TARGET = $(OUTPUT_DIR)/concurrency_demo
+DEMO_OBJS = $(OUTPUT_DIR)/src/test/concurrency_demo.o
+LIFECYCLE_TARGET = $(OUTPUT_DIR)/lifecycle_test
+LIFECYCLE_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o $(OUTPUT_DIR)/src/test/lifecycle_test.o
 
 #Object files list
 OBJS = $(addprefix $(OUTPUT_DIR)/,$(addsuffix .o, $(basename $(SRCS))))
@@ -63,6 +71,23 @@ $(TARGET):$(OBJS)
 #Rules section for default compilation and linking
 all: $(TARGET)
 
+# Standalone Member 1 regression test: never link the integration main here.
+sensor-test: $(TEST_TARGET)
+
+$(TEST_TARGET): $(TEST_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(TEST_OBJS) $(LIBS_all) $(LIBS)
+
+concurrency-demo: $(DEMO_TARGET)
+$(DEMO_TARGET): $(DEMO_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(DEMO_OBJS) $(LIBS_all) $(LIBS)
+
+lifecycle-test: $(LIFECYCLE_TARGET)
+$(LIFECYCLE_TARGET): $(LIFECYCLE_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(LIFECYCLE_OBJS) $(LIBS_all) $(LIBS)
+
+# Build-only verification; execution must happen on the QNX virtual target.
+check-build: all sensor-test concurrency-demo lifecycle-test
+
 clean:
 	rm -fr $(OUTPUT_DIR)
 
@@ -70,3 +95,5 @@ rebuild: clean all
 
 #Inclusion of dependencies (object files to source and includes)
 -include $(OBJS:%.o=%.d)
+-include $(TEST_OBJS:%.o=%.d)
+-include $(DEMO_OBJS:%.o=%.d) $(LIFECYCLE_OBJS:%.o=%.d)
