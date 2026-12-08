@@ -2,6 +2,7 @@
 #define ACTUATOR_CTRL_H
 
 #include "sensor_node.h"
+#include "ipc_protocol.h"
 #include <pthread.h>
 #include <time.h>
 #include <sys/neutrino.h>
@@ -51,6 +52,8 @@ typedef struct {
     RunMode           mode;
     int               watchdog_chid;   /* Channel for watchdog pulses   */
     int               watchdog_coid;   /* Self connection               */
+    int               ipc_coid;        /* Broker connection; -1 if disabled */
+    uint32_t          ipc_sequence;
 } ActuatorCtrl;
 
 /* Initialise the actuator + stats mutex (PI protocol). Returns 0 or errno. */
@@ -70,5 +73,7 @@ void actuator_print_summary(const ActuatorCtrl *act);
 
 /* Destroy resources (stats mutex). Do NOT touch SensorNode here. */
 void actuator_destroy(ActuatorCtrl *act);
+/* Attach the connected IPC broker after it has registered its QNX name. */
+void actuator_set_ipc_connection(ActuatorCtrl *act, int coid);
 
 #endif

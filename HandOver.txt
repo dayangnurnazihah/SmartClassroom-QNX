@@ -1,0 +1,48 @@
+SMART CLASSROOM - MEMBER 3 TO MEMBER 4 HANDOVER
+Platform: QNX Neutrino RTOS 8.0 | Momentics IDE | QNX8-VirtualBox
+
+1. CURRENT IMPLEMENTATION
+- Member 1 sensor and Member 2 actuator/watchdog run inside SmartClassroom.
+- Member 3's IPC Security Broker runs as a separate QNX process.
+- SmartClassroom now starts the broker automatically.
+- The broker registers as: smartclassroom_broker
+- SmartClassroom connects to the broker and publishes actuator telemetry.
+- Momentics Run Configuration uploads both SmartClassroom and ipc_security_broker to /tmp.
+- A shared launch configuration (SmartClassroom.launch) was created.
+
+2. VERIFIED RESULTS
+- Clean build completed with 0 errors and 0 warnings.
+- Normal sensor/actuator run: 40 readings generated and processed.
+- Broker startup, registration and client connection succeeded.
+- First 16 telemetry messages were accepted by the broker.
+- Authentication and checksum rejection tests had passed separately.
+
+3. CURRENT ISSUE
+The IPC queue capacity is 16. The broker accepted 16 telemetry messages, then rejected later messages because the queue remained full.
+Last observed broker statistics:
+received=42 accepted=16 rejected=26 queued=16
+
+The likely missing piece is a consumer retrieving queued telemetry. The protocol includes IPC_MSG_GET_TELEMETRY, but the integrated application does not yet have a working analytics consumer draining the queue.
+
+4. MEMBER 4 - NEXT TASKS
+- Implement the analytics consumer using the existing IPC protocol.
+- Connect to smartclassroom_broker.
+- Request messages using IPC_MSG_GET_TELEMETRY.
+- Process retrieved telemetry (e.g. temperature, CO2, occupancy and actuator statistics).
+- Handle an empty queue and stop cleanly after the producer finishes and the queue is drained.
+- Re-test the full application and confirm the queue no longer fills up.
+
+5. IMPORTANT NOTES
+- Reuse ipc_protocol.h and the existing message structures, authentication token and checksum conventions.
+- Do not increase queue capacity as the only fix; the queue needs a consumer.
+- A temporary queue-consumer implementation was considered but cancelled. It is not part of the working baseline.
+- Preserve the existing sensor, actuator, watchdog and IPC implementations unless changes are coordinated.
+
+CURRENT STATUS
+Sensor: working
+Actuator/watchdog: working
+Broker startup and connection: working
+Telemetry publishing: partial (first 16 accepted)
+Queue consumption: not implemented
+Analytics: pending
+Overall integration test: FAIL until queue consumption is implemented and verified.

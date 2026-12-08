@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sched.h>
+#include <stdint.h>
+#include <sys/neutrino.h>
 
 static double elapsed_ms(struct timespec a, struct timespec b) {
     return (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1000000.0;
@@ -35,6 +37,44 @@ void actuator_request_stop(ActuatorCtrl *act) {
     act->warning = 1;
     pthread_mutex_unlock(&act->stats_mutex);
     sensor_request_stop(act->sensor);
+}
+
+static void publish_telemetry(ActuatorCtrl *act, const SensorData *d,
+                              int vent, int warn)
+{
+    if (act->ipc_coid < 0) return;
+
+    IPCMessage m;
+    IPCResponse response;
+    memset(&m, 0, sizeof(m));
+    memset(&response, 0, sizeof(response));
+    m.message_type = IPC_MSG_TELEMETRY;
+    m.version = IPC_PROTOCOL_VERSION;
+    m.sequence_number = ++act->ipc_sequence;
+    m.auth_token = IPC_AUTH_TOKEN;
+    m.payload.telemetry.reading_id = (uint32_t)d->id;
+    m.payload.telemetry.raw_temperature = d->raw_temperature;
+    m.payload.telemetry.raw_co2 = d->raw_co2;
+    m.payload.telemetry.temperature = d->temperature;
+    m.payload.telemetry.co2 = d->co2;
+    m.payload.telemetry.occupancy = d->occupancy;
+    m.payload.telemetry.anomaly = (uint8_t)(d->anomaly != 0);
+    m.payload.telemetry.actuator.ventilation_on = (uint8_t)(vent != 0);
+    m.payload.telemetry.actuator.warning_active = (uint8_t)(warn != 0);
+    m.payload.telemetry.timestamp_ns =
+        (uint64_t)d->timestamp.tv_sec * UINT64_C(1000000000) +
+        (uint64_t)d->timestamp.tv_nsec;
+    ipc_prepare_message(&m);
+
+    if (MsgSend(act->ipc_coid, &m, sizeof(m),
+                &response, sizeof(response)) == -1) {
+        perror("[IPC CLIENT] telemetry MsgSend");
+    } else if (response.status != IPC_STATUS_OK) {
+        fprintf(stderr, "[IPC CLIENT] broker rejected telemetry #%d: status=%d\n",
+                d->id, response.status);
+    } else {
+        printf("[IPC CLIENT] telemetry #%d accepted by broker\n", d->id);
+    }
 }
 
 static int process_reading(ActuatorCtrl *act, const SensorData *d, double wait_ms) {
@@ -77,6 +117,8 @@ static int process_reading(ActuatorCtrl *act, const SensorData *d, double wait_m
            vent ? "ON" : "OFF", warn ? "YES" : "no");
     printf("[ACTUATOR][TIMING] cpu=%.3f ms wall=%.3f ms sample-to-output=%.3f ms %s\n",
            cpu, wall, response, response <= ACTUATOR_DEADLINE_MS ? "MET" : "MISSED");
+    /* IPC is deliberately outside the measured control path. */
+    publish_telemetry(act, d, vent, warn);
     return 0;
 }
 
@@ -90,6 +132,7 @@ int actuator_init(ActuatorCtrl *act, SensorNode *sensor,
     act->mode = mode;
     act->watchdog_chid = watchdog_chid;
     act->watchdog_coid = watchdog_coid;
+    act->ipc_coid = -1;
     pthread_mutexattr_t attr;
     int rc = pthread_mutexattr_init(&attr);
     if (rc) return rc;
@@ -172,30 +215,64 @@ void *watchdog_thread(void *arg) {
     return NULL;
 }
 
-void actuator_print_summary(const ActuatorCtrl *act) {
+
+void actuator_print_summary(const ActuatorCtrl *act)
+{
+    if (!act) return;
+
     const ActuatorStats *s = &act->stats;
-    printf("\n===== MEMBER 2 ACTUATOR / WATCHDOG SUMMARY (%s) =====\n",
-           act->mode == MODE_BASELINE ? "BASELINE" : "RESOLVED");
-    printf("Readings processed: %u | ventilation ON decisions: %u | warnings: %u\n",
-           s->processed, s->ventilation_on, s->warnings);
-    printf("Max observed control CPU: %.3f ms (budget %d ms; not proven WCET)\n",
+
+    printf("\n");
+    printf("+==============================================================+\n");
+    printf("|                      ACTUATOR / WATCHDOG                     |\n");
+    printf("+==============================================================+\n");
+
+    printf("\n[ CONTROL PERFORMANCE ]\n");
+    printf("  Readings processed    : %u\n", s->processed);
+    printf("  Ventilation ON        : %u\n", s->ventilation_on);
+    printf("  Warnings activated    : %u\n", s->warnings);
+
+    printf("\n[ TIMING PERFORMANCE ]\n");
+    printf("  Maximum CPU time      : %.3f ms (budget: %d ms)\n",
            s->max_exec_ms, ACTUATOR_BUDGET_MS);
-    printf("Max control wall time: %.3f ms | sample-to-output: %.3f ms (deadline %d ms)\n",
-           s->max_wall_ms, s->max_response_ms, ACTUATOR_DEADLINE_MS);
-    printf("Max sensor_pop wait: %.3f ms (includes idle waiting; not mutex blocking)\n",
-           s->max_block_ms);
-    printf("Deadline misses: %u | CPU budget overruns: %u | watchdog timeouts: %u | pulse errors: %u\n",
-           s->deadline_misses, s->budget_overruns, s->timeouts, s->pulse_errors);
-    printf("Final simulated outputs: vent=%s warn=%s\n",
-           act->ventilation ? "ON" : "OFF", act->warning ? "YES" : "no");
-    printf("Readings discarded after pop on stop: %u\n", s->discarded_after_pop);
-    printf("Actuator status: %s\n", atomic_load(&act->failed)
-           ? "FAULT / FAIL-SAFE (see integration test result)"
-           : s->deadline_misses || s->budget_overruns ? "TIMING TARGET MISSED" : "CONTROL TIMING TARGETS MET");
+    printf("  Maximum wall time     : %.3f ms\n", s->max_wall_ms);
+    printf("  Sample-to-output      : %.3f ms (deadline: %d ms)\n",
+           s->max_response_ms, ACTUATOR_DEADLINE_MS);
+    printf("  Sensor pop wait       : %.3f ms\n", s->max_block_ms);
+
+    printf("\n[ WATCHDOG / ERROR STATUS ]\n");
+    printf("  Deadline misses       : %u\n", s->deadline_misses);
+    printf("  CPU budget overruns   : %u\n", s->budget_overruns);
+    printf("  Watchdog timeouts     : %u\n", s->timeouts);
+    printf("  Pulse errors          : %u\n", s->pulse_errors);
+    printf("  Discarded after stop  : %u\n", s->discarded_after_pop);
+
+    printf("\n[ SIMULATED ACTUATOR OUTPUTS ]\n");
+    printf("  Ventilation           : %s\n",
+           act->ventilation ? "ON" : "OFF");
+    printf("  Warning alarm         : %s\n",
+           act->warning ? "ACTIVE" : "INACTIVE");
+
+    printf("\n[ FINAL STATUS ]\n");
+
+    if (atomic_load(&act->failed)) {
+        printf("  Controller            : FAULT / FAIL-SAFE\n");
+    } else if (s->deadline_misses || s->budget_overruns) {
+        printf("  Controller            : TIMING TARGET MISSED\n");
+    } else {
+        printf("  Controller            : CONTROL TIMING TARGETS MET\n");
+    }
+
+    printf("+==============================================================+\n");
 }
 
 void actuator_destroy(ActuatorCtrl *act) {
     if (!act) return;
     pthread_mutex_destroy(&act->stats_mutex);
     act->sensor = NULL;
+}
+
+void actuator_set_ipc_connection(ActuatorCtrl *act, int coid)
+{
+    if (act != NULL) act->ipc_coid = coid;
 }

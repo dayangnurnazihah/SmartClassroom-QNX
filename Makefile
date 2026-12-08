@@ -1,33 +1,31 @@
+
 ARTIFACT = SmartClassroom
 .DEFAULT_GOAL := all
-.PHONY: all sensor-test concurrency-demo lifecycle-test check-build clean rebuild
 
-#Build architecture/variant string, possible values: x86, armv7le, etc...
+.PHONY: all sensor-test concurrency-demo lifecycle-test \
+        broker client event-client check-build clean rebuild
+
 PLATFORM ?= x86_64
-
-#Build profile, possible values: release, debug, profile, coverage
 BUILD_PROFILE ?= debug
 
 CONFIG_NAME ?= $(PLATFORM)-$(BUILD_PROFILE)
 OUTPUT_DIR = build/$(CONFIG_NAME)
-TARGET = $(OUTPUT_DIR)/$(ARTIFACT)
 
-#Compiler definitions
+TARGET = $(OUTPUT_DIR)/$(ARTIFACT)
+BROKER_TARGET = $(OUTPUT_DIR)/ipc_security_broker
+CLIENT_TARGET = $(OUTPUT_DIR)/ipc_client_test
+EVENT_CLIENT_TARGET = $(OUTPUT_DIR)/ipc_event_client_test
 
 CC = qcc -Vgcc_nto$(PLATFORM)
 CXX = q++ -Vgcc_nto$(PLATFORM)_cxx
 LD = $(CC)
 
-#User defined include/preprocessor flags and libraries
-
-# Point the compiler to your specific module folders
 INCLUDES += -Isrc/sensor
 INCLUDES += -Isrc/actuator
+INCLUDES += -Isrc/ipc
 
-# QNX provides POSIX threads in libc (linked automatically by qcc).
 LIBS += -lsocket
 
-#Compiler flags for build profiles
 CCFLAGS_release += -O2
 CCFLAGS_debug += -g -O0 -fno-builtin
 CCFLAGS_coverage += -g -O0 -ftest-coverage -fprofile-arcs
@@ -35,65 +33,104 @@ LDFLAGS_coverage += -ftest-coverage -fprofile-arcs
 CCFLAGS_profile += -g -O0 -finstrument-functions
 LIBS_profile += -lprofilingS
 
-#Generic compiler flags (which include build type flags)
 CCFLAGS_all += -Wall -fmessage-length=0
 CCFLAGS_all += $(CCFLAGS_$(BUILD_PROFILE))
-#Shared library has to be compiled with -fPIC
-#CCFLAGS_all += -fPIC
 LDFLAGS_all += $(LDFLAGS_$(BUILD_PROFILE))
 LIBS_all += $(LIBS_$(BUILD_PROFILE))
+
 DEPS = -Wp,-MMD,$(@:%.o=%.d),-MT,$@
 
-#Macro to expand files recursively: parameters $1 -  directory, $2 - extension, i.e. cpp
-rwildcard = $(wildcard $(addprefix $1/*.,$2)) $(foreach d,$(wildcard $1/*),$(call rwildcard,$d,$2))
+rwildcard = $(wildcard $(addprefix $1/*.,$2)) \
+            $(foreach d,$(wildcard $1/*),$(call rwildcard,$d,$2))
 
-#Source list
-SRCS = $(filter-out src/test/%,$(call rwildcard, src, c))
+# Main application: exclude tests and standalone IPC programs.
+SRCS = $(filter-out src/test/% src/ipc/%,$(call rwildcard,src,c))
+OBJS = $(addprefix $(OUTPUT_DIR)/,$(addsuffix .o,$(basename $(SRCS))))
+
+# Member 1 sensor test
 TEST_TARGET = $(OUTPUT_DIR)/sensor_test
-TEST_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o $(OUTPUT_DIR)/src/test/sensor_test.o
+TEST_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o \
+            $(OUTPUT_DIR)/src/test/sensor_test.o
+
+# Concurrency demo
 DEMO_TARGET = $(OUTPUT_DIR)/concurrency_demo
 DEMO_OBJS = $(OUTPUT_DIR)/src/test/concurrency_demo.o
+
+# Lifecycle test
 LIFECYCLE_TARGET = $(OUTPUT_DIR)/lifecycle_test
-LIFECYCLE_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o $(OUTPUT_DIR)/src/test/lifecycle_test.o
+LIFECYCLE_OBJS = $(OUTPUT_DIR)/src/sensor/sensor_node.o \
+                 $(OUTPUT_DIR)/src/test/lifecycle_test.o
 
-#Object files list
-OBJS = $(addprefix $(OUTPUT_DIR)/,$(addsuffix .o, $(basename $(SRCS))))
+# IPC security broker
+BROKER_OBJS = $(OUTPUT_DIR)/src/ipc/ipc_security_broker.o \
+              $(OUTPUT_DIR)/src/ipc/ipc_security.o
 
-#Compiling rule
+# IPC client
+CLIENT_OBJS = $(OUTPUT_DIR)/src/ipc/ipc_client_test.o
+
+# IPC event client
+EVENT_CLIENT_OBJS = $(OUTPUT_DIR)/src/ipc/ipc_event_client_test.o
+
+# Compilation rule
 $(OUTPUT_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) -c $(DEPS) -o $@ $(INCLUDES) $(CCFLAGS_all) $(CCFLAGS) $<
 
-#Linking rule
-$(TARGET):$(OBJS)
-	$(LD) -o $(TARGET) $(LDFLAGS_all) $(LDFLAGS) $(OBJS) $(LIBS_all) $(LIBS)
+# Main application
+$(TARGET): $(OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(OBJS) $(LIBS_all) $(LIBS)
 
-#Rules section for default compilation and linking
-all: $(TARGET)
+all: $(TARGET) $(BROKER_TARGET)
 
-# Standalone Member 1 regression test: never link the integration main here.
+# Sensor test
 sensor-test: $(TEST_TARGET)
 
 $(TEST_TARGET): $(TEST_OBJS)
 	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(TEST_OBJS) $(LIBS_all) $(LIBS)
 
+# Concurrency demo
 concurrency-demo: $(DEMO_TARGET)
+
 $(DEMO_TARGET): $(DEMO_OBJS)
 	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(DEMO_OBJS) $(LIBS_all) $(LIBS)
 
+# Lifecycle test
 lifecycle-test: $(LIFECYCLE_TARGET)
+
 $(LIFECYCLE_TARGET): $(LIFECYCLE_OBJS)
 	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(LIFECYCLE_OBJS) $(LIBS_all) $(LIBS)
 
-# Build-only verification; execution must happen on the QNX virtual target.
-check-build: all sensor-test concurrency-demo lifecycle-test
+# IPC broker
+broker: $(BROKER_TARGET)
+
+$(BROKER_TARGET): $(BROKER_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(BROKER_OBJS) $(LIBS_all) $(LIBS)
+
+# IPC client
+client: $(CLIENT_TARGET)
+
+$(CLIENT_TARGET): $(CLIENT_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(CLIENT_OBJS) $(LIBS_all) $(LIBS)
+	
+# IPC event client
+event-client: $(EVENT_CLIENT_TARGET)
+
+$(EVENT_CLIENT_TARGET): $(EVENT_CLIENT_OBJS)
+	$(LD) -o $@ $(LDFLAGS_all) $(LDFLAGS) $(EVENT_CLIENT_OBJS) $(LIBS_all) $(LIBS)
+
+# Build all programs without running them
+check-build: all sensor-test concurrency-demo lifecycle-test broker client event-client
 
 clean:
-	rm -fr $(OUTPUT_DIR)
+	rm -rf $(OUTPUT_DIR)
 
 rebuild: clean all
 
-#Inclusion of dependencies (object files to source and includes)
+# Dependency files
 -include $(OBJS:%.o=%.d)
 -include $(TEST_OBJS:%.o=%.d)
--include $(DEMO_OBJS:%.o=%.d) $(LIFECYCLE_OBJS:%.o=%.d)
+-include $(DEMO_OBJS:%.o=%.d)
+-include $(LIFECYCLE_OBJS:%.o=%.d)
+-include $(BROKER_OBJS:%.o=%.d)
+-include $(CLIENT_OBJS:%.o=%.d)
+-include $(EVENT_CLIENT_OBJS:%.o=%.d)

@@ -286,23 +286,51 @@ int sensor_is_done(SensorNode *node) {
     return done;
 }
 
-void sensor_print_summary(const SensorNode *node) {
+
+void sensor_print_summary(const SensorNode *node)
+{
     if (!node) return;
+
     const SensorStats *s = &node->stats;
-    printf("\n===== MEMBER 1 SENSOR SUMMARY =====\n");
-    printf("Timer events: %u | generated: %u | skipped: %u | rejected: %u\n",
-           s->releases, s->generated, s->skipped, s->rejected);
-    printf("Published: %u | buffer drops: %u\n", s->published, s->dropped);
-    printf("Discarded on stop: %u | remaining in buffer: %u | stop requested: %s\n",
-           s->discarded_on_stop, node->count, node->stop_requested ? "YES" : "no");
-    printf("Anomaly pulses: %u | invalid pulses: %u | pulse errors: %u\n",
-           s->anomaly_pulses, s->invalid_pulses, s->pulse_errors);
-    printf("Max observed work: %.3f ms | response: %.3f ms | release lateness: %.3f ms\n",
-           s->max_work_ms, s->max_response_ms, s->max_release_lateness_ms);
-    printf("Budget overruns: %u | deadline misses: %u | producer failed: %s\n",
-           s->budget_overruns, s->deadline_misses, node->failed ? "YES" : "no");
-    /* These observations are not a guaranteed WCET or lost-event proof. */
+
+    printf("\n");
+    printf("+==============================================================+\n");
+    printf("|                        SENSOR SUMMARY                        |\n");
+    printf("+==============================================================+\n");
+
+    printf("\n[ GENERATION ]\n");
+    printf("  Timer events          : %u\n", s->releases);
+    printf("  Generated readings    : %u\n", s->generated);
+    printf("  Skipped readings      : %u\n", s->skipped);
+    printf("  Rejected readings     : %u\n", s->rejected);
+
+    printf("\n[ BUFFER STATUS ]\n");
+    printf("  Published readings    : %u\n", s->published);
+    printf("  Buffer drops          : %u\n", s->dropped);
+    printf("  Discarded on stop     : %u\n", s->discarded_on_stop);
+    printf("  Remaining in buffer   : %u\n", node->count);
+    printf("  Stop requested        : %s\n",
+           node->stop_requested ? "YES" : "NO");
+
+    printf("\n[ EVENT MONITORING ]\n");
+    printf("  Anomaly pulses        : %u\n", s->anomaly_pulses);
+    printf("  Invalid pulses        : %u\n", s->invalid_pulses);
+    printf("  Pulse errors          : %u\n", s->pulse_errors);
+
+    printf("\n[ TIMING PERFORMANCE ]\n");
+    printf("  Maximum work          : %.3f ms\n", s->max_work_ms);
+    printf("  Maximum response      : %.3f ms\n", s->max_response_ms);
+    printf("  Release lateness      : %.3f ms\n",
+           s->max_release_lateness_ms);
+    printf("  Budget overruns       : %u\n", s->budget_overruns);
+    printf("  Deadline misses       : %u\n", s->deadline_misses);
+
+    printf("\n[ FINAL STATUS ]\n");
+    printf("  Producer              : %s\n",
+           node->failed ? "FAILED" : "COMPLETED");
+    printf("+==============================================================+\n");
 }
+
 
 void sensor_destroy(SensorNode *node) {
     if (!node) return;
