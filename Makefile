@@ -18,11 +18,12 @@ LD = $(CC)
 
 #User defined include/preprocessor flags and libraries
 
-#INCLUDES += -I/path/to/my/lib/include
-#INCLUDES += -I../mylib/public
+# Point the compiler to your specific module folders
+INCLUDES += -Isrc/sensor
+INCLUDES += -Isrc/actuator
 
-#LIBS += -L/path/to/my/lib/$(PLATFORM)/usr/lib -lmylib
-#LIBS += -L../mylib/$(OUTPUT_DIR) -lmylib
+# Link the POSIX threads and QNX socket libraries
+LIBS += -lpthread -lsocket
 
 #Compiler flags for build profiles
 CCFLAGS_release += -O2
