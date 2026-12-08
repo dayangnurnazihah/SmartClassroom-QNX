@@ -419,20 +419,26 @@ int main(int argc, char **argv)
 
         host_bridge_record_exchange(&aggregate, "get-telemetry", latency,
                                     response.status, 1, 1, 0);
+
         if (response.status == IPC_STATUS_OK) {
             host_bridge_record_telemetry(&aggregate, &response.telemetry);
+
             printf("[TELEMETRY] #%u temp=%d C CO2=%d ppm occupancy=%d latency=%.3f ms\n",
                    response.telemetry.reading_id,
                    response.telemetry.temperature,
                    response.telemetry.co2,
                    response.telemetry.occupancy, latency);
+
+            record_csv(&csv, &aggregate);
+            (void)publish_dashboard(&bridge, &aggregate);
+
         } else if (response.status != IPC_STATUS_NO_DATA) {
             fprintf(stderr, "[TELEMETRY] broker status=%s(%d)\n",
                     status_name(response.status), response.status);
-        }
-        record_csv(&csv, &aggregate);
-        (void)publish_dashboard(&bridge, &aggregate);
 
+            record_csv(&csv, &aggregate);
+            (void)publish_dashboard(&bridge, &aggregate);
+        }
         if (options.inject_disconnect && !disconnect_done) {
             printf("[FAULT] inject-disconnect: closing channel mid-stream\n");
             (void)snprintf(aggregate.last_mode, sizeof(aggregate.last_mode),

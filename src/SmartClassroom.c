@@ -173,6 +173,7 @@ int main(int argc, char **argv)
 {
     RunMode mode = MODE_RESOLVED;
     int faults = 0;
+    int broker_shutdown_sent = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--baseline"))
@@ -196,7 +197,6 @@ int main(int argc, char **argv)
 
     int chid = -1, coid = -1, ipc_coid = -1;
     pid_t broker_pid = -1;
-    uint32_t ipc_sequence = 1U;
     int sensor_ready = 0, act_ready = 0;
     int started = 0, startup_error = 0;
     int exit_code = EXIT_FAILURE;
@@ -301,7 +301,7 @@ int main(int argc, char **argv)
                                  act.stats.deadline_misses;
         health.max_execution_ns = (uint64_t)(act.stats.max_exec_ms * 1000000.0);
         health.max_response_ns = (uint64_t)(act.stats.max_response_ms * 1000000.0);
-        if (ipc_coid != -1 && send_ipc_control(ipc_coid, ipc_sequence++,
+        if (ipc_coid != -1 && send_ipc_control(ipc_coid, ++act.ipc_sequence,
                 IPC_MSG_HEALTH_REPORT, &health) == 0)
             printf("[IPC] final health report accepted by broker\n");
         else
@@ -368,19 +368,28 @@ int main(int argc, char **argv)
 
     exit_code = pass && timing ? EXIT_SUCCESS : EXIT_FAILURE;
 
-cleanup:
-    if (ipc_coid != -1) {
-        if (send_ipc_control(ipc_coid, ipc_sequence++, IPC_MSG_SHUTDOWN, NULL) == 0)
-            printf("[IPC] broker shutdown requested\n");
-        name_close(ipc_coid);
-        ipc_coid = -1;
-    }
-    if (broker_pid > 0) {
-        int status;
-        /* If name registration failed, do not leave an orphan broker behind. */
-        if (ipc_coid == -1) (void)kill(broker_pid, SIGTERM);
-        (void)waitpid(broker_pid, &status, 0);
-    }
+    cleanup:
+        if (ipc_coid != -1) {
+            if (send_ipc_control(ipc_coid, ++act.ipc_sequence,
+                    IPC_MSG_SHUTDOWN, NULL) == 0) {
+                printf("[IPC] broker shutdown requested\n");
+                broker_shutdown_sent = 1;
+            } else {
+                fprintf(stderr, "[IPC] broker shutdown request failed\n");
+            }
+
+            name_close(ipc_coid);
+            ipc_coid = -1;
+        }
+
+        if (broker_pid > 0) {
+            int status;
+
+            if (!broker_shutdown_sent)
+                (void)kill(broker_pid, SIGTERM);
+
+            (void)waitpid(broker_pid, &status, 0);
+        }
     if (act_ready) actuator_destroy(&act);
     if (sensor_ready) sensor_destroy(&sensor);
     if (coid != -1) ConnectDetach(coid);

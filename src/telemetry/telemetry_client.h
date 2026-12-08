@@ -5,7 +5,7 @@
 
 #define TELEMETRY_DEFAULT_HOST "192.168.56.1"
 #define TELEMETRY_DEFAULT_PORT 5005U
-#define TELEMETRY_POLL_MS 100U
+#define TELEMETRY_POLL_MS 10U
 
 typedef struct {
     const char *host;
