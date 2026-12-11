@@ -1,21 +1,16 @@
-
-# Build directories
+# QNX build outputs
 build/
 Debug/
 Release/
-
-# Compiled object files
 *.o
 *.obj
 *.d
-
-# Compiled libraries and executables
 *.a
 *.so
 *.exe
 *.elf
 
-# Eclipse / QNX Momentics workspace metadata
+# Eclipse / Momentics workspace metadata
 .metadata/
 
 # Virtual machine files
@@ -36,7 +31,3 @@ __pycache__/
 # Temporary files
 *.tmp
 *.bak
-
-# Operating system files
-.DS_Store
-Thumbs.db

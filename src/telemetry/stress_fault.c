@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <sched.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/neutrino.h>
 #include <time.h>
@@ -69,8 +70,8 @@ int stress_load_start(StressLoad *load, unsigned thread_count, int priority)
     atomic_init(&load->running, false);
     if (thread_count == 0U) return 0;
 
-    if (priority < sched_get_priority_min(SCHED_FIFO) ||
-        priority > sched_get_priority_max(SCHED_FIFO)) return EINVAL;
+    if (priority < sched_get_priority_min(SCHED_RR) ||
+        priority > sched_get_priority_max(SCHED_RR)) return EINVAL;
 
     load->threads = calloc(thread_count, sizeof(*load->threads));
     if (load->threads == NULL) return ENOMEM;
@@ -80,7 +81,7 @@ int stress_load_start(StressLoad *load, unsigned thread_count, int priority)
     rc = pthread_attr_init(&attribute);
     if (rc != 0) goto fail;
     rc = pthread_attr_setinheritsched(&attribute, PTHREAD_EXPLICIT_SCHED);
-    if (rc == 0) rc = pthread_attr_setschedpolicy(&attribute, SCHED_FIFO);
+    if (rc == 0) rc = pthread_attr_setschedpolicy(&attribute, SCHED_RR);
     memset(&scheduling, 0, sizeof(scheduling));
     scheduling.sched_priority = priority;
     if (rc == 0) rc = pthread_attr_setschedparam(&attribute, &scheduling);
@@ -97,7 +98,7 @@ int stress_load_start(StressLoad *load, unsigned thread_count, int priority)
         ++load->thread_count;
     }
     (void)pthread_attr_destroy(&attribute);
-    printf("[STRESS] started %u worker(s) at requested SCHED_FIFO priority %d\n",
+    printf("[STRESS] started %u worker(s) at requested SCHED_RR priority %d\n",
            load->thread_count, priority);
     return 0;
 

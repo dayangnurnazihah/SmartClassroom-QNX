@@ -19,8 +19,8 @@
 
 #define RETRY_INITIAL_MS 500U
 #define RETRY_MAX_MS 5000U
-#define STRESS_DEFAULT_PRIORITY 10
-#define CSV_PATH "telemetry_test_results.csv"
+#define STRESS_DEFAULT_PRIORITY 5
+#define CSV_PATH "/tmp/smartclassroom_telemetry.csv"
 
 static atomic_bool g_running = ATOMIC_VAR_INIT(true);
 
@@ -51,9 +51,9 @@ static const char *status_name(int status)
     static const char *const names[] = {
         "OK", "INVALID_TYPE", "INVALID_VERSION", "INVALID_DATA",
         "AUTH_FAILED", "CHECKSUM_FAILED", "SEQUENCE_ERROR",
-        "QUEUE_FULL", "NO_DATA", "INTERNAL_ERROR"
+        "QUEUE_FULL", "NO_DATA", "INTERNAL_ERROR", "SHUTTING_DOWN"
     };
-    if (status < IPC_STATUS_OK || status > IPC_STATUS_INTERNAL_ERROR)
+    if (status < IPC_STATUS_OK || status > IPC_STATUS_SHUTTING_DOWN)
         return "UNKNOWN";
     return names[status];
 }
@@ -66,7 +66,7 @@ static void usage(const char *program)
         "  --port <1-65535>        Dashboard UDP port (default %u)\n"
         "  --mock                  Generate offline telemetry\n"
         "  --stress-threads <N>    Start N controlled CPU-load workers\n"
-        "  --stress-priority <N>   Requested SCHED_FIFO worker priority\n"
+        "  --stress-priority <N>   Requested SCHED_RR worker priority\n"
         "  --inject-bad-auth       Verify authentication rejection\n"
         "  --inject-bad-checksum   Verify checksum rejection\n"
         "  --inject-malformed      Send a truncated IPC packet\n"
@@ -143,6 +143,36 @@ static void initialize_request(IPCMessage *request, uint32_t sequence)
     ipc_prepare_message(request);
 }
 
+static int send_control_message(int coid, uint16_t message_type,
+                                uint32_t sequence)
+{
+    IPCMessage request;
+    IPCResponse response;
+
+    memset(&request, 0, sizeof(request));
+    memset(&response, 0, sizeof(response));
+    request.message_type = message_type;
+    request.version = IPC_PROTOCOL_VERSION;
+    request.sequence_number = sequence;
+    request.auth_token = IPC_AUTH_TOKEN;
+    ipc_prepare_message(&request);
+
+    if (MsgSend(coid, &request, sizeof(request),
+                &response, sizeof(response)) == -1) {
+        perror("[TELEMETRY] control MsgSend");
+        return -1;
+    }
+    if (response.message_type != message_type ||
+        response.version != IPC_PROTOCOL_VERSION ||
+        response.sequence_number != sequence ||
+        response.status != IPC_STATUS_OK) {
+        fprintf(stderr, "[TELEMETRY] control message %u rejected: %d\n",
+                (unsigned)message_type, response.status);
+        return -1;
+    }
+    return 0;
+}
+
 static int connect_to_broker(void)
 {
     unsigned delay_ms = RETRY_INITIAL_MS;
@@ -186,7 +216,7 @@ static int validate_response(const IPCMessage *request,
         response->version != IPC_PROTOCOL_VERSION ||
         response->sequence_number != request->sequence_number ||
         response->status < IPC_STATUS_OK ||
-        response->status > IPC_STATUS_INTERNAL_ERROR ||
+        response->status > IPC_STATUS_SHUTTING_DOWN ||
         response->has_telemetry > 1U)
         return -1;
     if (response->status == IPC_STATUS_OK) {
@@ -295,6 +325,7 @@ int main(int argc, char **argv)
     int coid = -1;
     int fault_tests_done = 0;
     int disconnect_done = 0;
+    int ready_announced = 0;
     int parse_result;
     int exit_code = EXIT_SUCCESS;
 
@@ -363,6 +394,16 @@ int main(int argc, char **argv)
         if (coid < 0) {
             coid = connect_to_broker();
             if (coid < 0) break;
+            ready_announced = 0;
+        }
+        if (!ready_announced) {
+            if (send_control_message(coid, IPC_MSG_TELEMETRY_READY, sequence++) == -1) {
+                (void)name_close(coid);
+                coid = -1;
+                sleep_ms(RETRY_INITIAL_MS);
+                continue;
+            }
+            ready_announced = 1;
         }
 
         if (!fault_tests_done) {
@@ -415,6 +456,19 @@ int main(int argc, char **argv)
             (void)name_close(coid);
             coid = -1;
             continue;
+        }
+
+        if (response.status == IPC_STATUS_SHUTTING_DOWN) {
+            host_bridge_record_exchange(&aggregate, "shutdown-drain", latency,
+                                        response.status, 1, 1, 0);
+            record_csv(&csv, &aggregate);
+            (void)publish_dashboard(&bridge, &aggregate);
+            printf("[TELEMETRY] broker is shutting down and queue is empty\n");
+            if (send_control_message(coid, IPC_MSG_DRAIN_COMPLETE, sequence++) == -1)
+                exit_code = EXIT_FAILURE;
+            else
+                printf("[TELEMETRY] queue drain acknowledged\n");
+            goto cleanup;
         }
 
         host_bridge_record_exchange(&aggregate, "get-telemetry", latency,

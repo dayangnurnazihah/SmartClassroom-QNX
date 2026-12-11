@@ -56,7 +56,11 @@
     <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_REMOTE_PATH.0" value="/tmp"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_STRIP.0" value="true"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_UPLOAD.0" value="true"/>
-    <intAttribute key="com.qnx.tools.ide.qde.core.NUM_UPLOAD_LIBS" value="1"/>
+    <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_LOCAL_NAME.1" value="${workspace_loc:SmartClassroom}/build/x86_64-debug/telemetry_genai_client"/>
+    <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_REMOTE_PATH.1" value="/tmp"/>
+    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_STRIP.1" value="true"/>
+    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_UPLOAD.1" value="true"/>
+    <intAttribute key="com.qnx.tools.ide.qde.core.NUM_UPLOAD_LIBS" value="2"/>
     <listAttribute key="com.qnx.tools.ide.qde.core.SOLIB_PATH"/>
     <listAttribute key="com.qnx.tools.ide.qde.core.SOLIB_PATH_SAVE"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.STRIP_BEFORE_UPLOAD" value="true"/>

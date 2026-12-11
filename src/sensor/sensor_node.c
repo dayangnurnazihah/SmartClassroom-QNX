@@ -1,6 +1,5 @@
-/* MEMBER 1 PRODUCTION MODULE -- KEEP THIS FILE WHEN INTEGRATING MEMBER 2.
- * No main(), actuator decisions, watchdog implementation or test receivers here.
- * QNX Neutrino SDP 8.0, C/POSIX threads and QNX native pulses.
+/* Sensor subsystem: periodic sampling, context-aware filtering, bounded
+ * ring-buffer publication and QNX pulse notifications. QNX Neutrino SDP 8.0.
  */
 #include "sensor_node.h"
 #include <errno.h>
@@ -12,7 +11,7 @@
 #include <stdint.h>
 #include <sys/netmgr.h>
 
-/* Private timer pulse; received on a separate internal channel, not Member 2's. */
+/* Private timer pulse received on the sensor thread's channel. */
 #define TIMER_PULSE (_PULSE_CODE_MINAVAIL + 10)
 
 static int monotonic_now(struct timespec *t) {
@@ -42,8 +41,8 @@ int sensor_init(SensorNode *node, int anomaly_coid,
     node->inject_faults = inject_faults;
     if (monotonic_now(&node->heartbeat) == -1) return errno;
 
-    /* Member 2 shares this mutex indirectly via sensor_pop(). Priority
-     * inheritance reduces inversion when the higher-priority consumer waits. */
+    /* The consumer waits through sensor_pop(); priority inheritance limits
+     * inversion while the higher-priority actuator waits for this mutex. */
     pthread_mutexattr_t attr;
     int rc = pthread_mutexattr_init(&attr);
     if (rc) return rc;
@@ -185,6 +184,8 @@ void *sensor_thread(void *arg) {
         if (monotonic_now(&start) == -1) { error = errno; break; }
         unsigned id = ++i;
         node->stats.releases++;
+        printf("[KERNEL_TS] sensor_release #%u=%lld.%09ld\n",
+               id, (long long)start.tv_sec, start.tv_nsec);
         update_max(&node->stats.max_release_lateness_ms,
                    elapsed_ms(release, start));
 

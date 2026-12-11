@@ -8,15 +8,17 @@
 #include <sys/neutrino.h>
 #include <stdatomic.h>
 
-/* ---- Shared timing parameters (align with Member 1's header) ---- */
+/* ---- Shared real-time task parameters ---- */
 #define ACTUATOR_PRIORITY       30          /* Highest SCHED_FIFO priority */
 #define ACTUATOR_DEADLINE_MS    SENSOR_DEADLINE_MS   /* 100 ms relative D_i */
 #define ACTUATOR_BUDGET_MS      5           /* Proposed CPU budget, not proven WCET */
 #define WATCHDOG_PRIORITY       15          /* Below sensor; must not starve */
-#define WATCHDOG_PERIOD_MS      200         /* liveness check period */
-#define WATCHDOG_TIMEOUT_MS     500         /* > 2.5 periods since heartbeat */
+#define WATCHDOG_PERIOD_MS      200         /* liveness check period (T_i) */
+#define WATCHDOG_BUDGET_MS      5           /* watchdog CPU execution budget (C_i) */
+#define WATCHDOG_DEADLINE_MS    WATCHDOG_PERIOD_MS /* check completion deadline (D_i) */
+#define WATCHDOG_TIMEOUT_MS     450         /* > 4 sensor periods; catches six missed samples */
 
-/* Control thresholds (match Member 1's anomaly definition) */
+/* Control thresholds (aligned with sensor anomaly classification) */
 #define CO2_VENTILATE_PPM       1000
 #define CO2_WARNING_PPM         1400
 #define TEMP_VENTILATE_C        30
@@ -40,6 +42,9 @@ typedef struct {
     double   max_response_ms;  /* Actual sampling start -> applied output */
     double   max_block_ms;     /* Whole sensor_pop call, including idle wait */
     unsigned timeouts, pulse_errors, discarded_after_pop;
+    unsigned ipc_errors, ipc_rejections;
+    double watchdog_max_exec_ms, watchdog_max_wall_ms, watchdog_max_response_ms;
+    unsigned watchdog_budget_overruns, watchdog_deadline_misses;
 } ActuatorStats;
 
 typedef struct {

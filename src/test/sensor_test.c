@@ -1,9 +1,5 @@
-/* =====================================================================
- * TEST ONLY -- MEMBER 1 STANDALONE DEMONSTRATION
- * REMOVE/EXCLUDE THIS ENTIRE FILE FROM THE INTEGRATED APPLICATION BUILD.
- * Keep it in Git as a regression test. Member 2 supplies the real actuator,
- * watchdog and integration main(). Do not compile both main() functions.
- * ===================================================================== */
+/* Standalone sensor regression test. This executable has its own main() and
+ * is intentionally excluded from the integrated SmartClassroom target. */
 #include "sensor_node.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +12,7 @@
 
 typedef struct { int chid; unsigned anomaly, invalid; int failed; } TestReceiver;
 
-/* TEST ONLY: prints received notifications; NOT a watchdog. */
+/* Test-only pulse receiver; this is not the production watchdog. */
 static void *test_receiver(void *arg) {
     TestReceiver *r = arg;
     for (;;) {
@@ -38,8 +34,7 @@ static void *test_receiver(void *arg) {
     }
 }
 
-/* TEST ONLY: main acts as a mock consumer. Member 2's actuator thread
- * will call sensor_pop() instead. No actuator decisions are made here. */
+/* The test main acts as a mock consumer; production uses actuator_thread. */
 int main(int argc, char **argv) {
     int faults = 1;
     if (argc == 2 && strcmp(argv[1], "--normal") == 0) faults = 0;
@@ -65,7 +60,7 @@ int main(int argc, char **argv) {
     if (rc) { fprintf(stderr, "producer: %s\n", strerror(rc));
         ChannelDestroy(chid); pthread_join(listener, NULL);
         sensor_destroy(&node); ConnectDetach(coid); return EXIT_FAILURE; }
-    printf("MEMBER 1 SENSOR TEST | faults %s | period %d ms\n",
+    printf("SENSOR SUBSYSTEM TEST | faults %s | period %d ms\n",
            faults ? "ON" : "OFF", SENSOR_PERIOD_MS);
     SensorData d;
     unsigned consumed = 0;

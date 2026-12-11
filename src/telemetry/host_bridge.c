@@ -63,7 +63,8 @@ void host_bridge_record_exchange(TelemetryAggregate *a,
         if (latency_ms > a->max_latency_ms) a->max_latency_ms = latency_ms;
     }
     a->last_broker_status = status;
-    if (status != IPC_STATUS_OK && status != IPC_STATUS_NO_DATA) {
+    if (status != IPC_STATUS_OK && status != IPC_STATUS_NO_DATA &&
+        status != IPC_STATUS_SHUTTING_DOWN) {
         ++a->broker_rejections;
         a->fault_flags |= TELEMETRY_FAULT_BROKER_REJECT;
         if (status == IPC_STATUS_CHECKSUM_FAILED) {

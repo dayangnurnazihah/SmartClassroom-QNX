@@ -1,8 +1,8 @@
 
-/* =====================================================================
- * SmartClassroom.c - Main Integration File
- * Member 2 (Actuator Lead) Integration
- * ===================================================================== */
+/* SmartClassroom integration process.
+ * Starts the independent security broker and telemetry consumer, then runs
+ * sensor sampling, actuator control, watchdog and event-receiver threads.
+ */
 #include "sensor_node.h"
 #include "actuator_ctrl.h"
 #include <stdio.h>
@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include <process.h>
 #include <signal.h>
+#include <time.h>
 #include "ipc_protocol.h"
 
 #define TOTAL_RELEASES 40
@@ -30,26 +31,75 @@ typedef struct {
 } EventReceiver;
 
 
-static pid_t start_ipc_broker(const char *main_path)
+static pid_t start_sibling_process(const char *main_path, const char *program_name)
 {
-    char broker_path[1024];
+    char executable_path[1024];
     const char *slash = main_path ? strrchr(main_path, '/') : NULL;
+    int written;
+
+    if (program_name == NULL || program_name[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+
     if (slash != NULL) {
         size_t directory_length = (size_t)(slash - main_path + 1);
-        if (directory_length + sizeof("ipc_security_broker") > sizeof(broker_path)) {
+        if (directory_length + strlen(program_name) + 1U > sizeof(executable_path)) {
             errno = ENAMETOOLONG;
             return -1;
         }
-        memcpy(broker_path, main_path, directory_length);
-        strcpy(broker_path + directory_length, "ipc_security_broker");
+        memcpy(executable_path, main_path, directory_length);
+        strcpy(executable_path + directory_length, program_name);
     } else {
-        strcpy(broker_path, "./ipc_security_broker");
+        written = snprintf(executable_path, sizeof(executable_path),
+                           "./%s", program_name);
+        if (written < 0 || (size_t)written >= sizeof(executable_path)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
     }
-    pid_t pid = spawnl(P_NOWAIT, broker_path,
-                       "ipc_security_broker", (char *)NULL);
-    if (pid == -1) perror("[IPC] failed to launch broker executable");
-    else printf("[IPC] broker process started (pid=%d)\n", (int)pid);
+
+    pid_t pid = spawnl(P_NOWAIT, executable_path,
+                       program_name, (char *)NULL);
+    if (pid == -1)
+        fprintf(stderr, "[PROCESS] failed to launch %s: %s\n",
+                program_name, strerror(errno));
+    else
+        printf("[PROCESS] started %s (pid=%d)\n", program_name, (int)pid);
     return pid;
+}
+
+static int wait_for_process(pid_t pid, unsigned timeout_ms, int *status)
+{
+    struct timespec start, now, pause_time = { .tv_sec = 0, .tv_nsec = 20000000L };
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) return -1;
+
+    for (;;) {
+        pid_t result = waitpid(pid, status, WNOHANG);
+        if (result == pid) return 0;
+        if (result == -1) {
+            if (errno == EINTR) continue;
+            if (errno == ECHILD) return 0;
+            return -1;
+        }
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) return -1;
+        double elapsed = (double)(now.tv_sec - start.tv_sec) * 1000.0 +
+                         (double)(now.tv_nsec - start.tv_nsec) / 1000000.0;
+        if (elapsed >= (double)timeout_ms) return 1;
+        (void)nanosleep(&pause_time, NULL);
+    }
+}
+
+static void terminate_and_reap(pid_t pid)
+{
+    int status = 0;
+    if (pid <= 0) return;
+    (void)kill(pid, SIGTERM);
+    int result = wait_for_process(pid, 1000U, &status);
+    if (result == 1) {
+        (void)kill(pid, SIGKILL);
+        (void)waitpid(pid, &status, 0);
+    }
 }
 
 static int connect_ipc_broker(void)
@@ -82,7 +132,42 @@ static int send_ipc_control(int coid, uint32_t sequence,
         perror("[IPC] control MsgSend");
         return -1;
     }
-    return response.status == IPC_STATUS_OK ? 0 : -1;
+    return (response.message_type == type &&
+            response.version == IPC_PROTOCOL_VERSION &&
+            response.sequence_number == sequence &&
+            response.status == IPC_STATUS_OK) ? 0 : -1;
+}
+
+static int wait_for_telemetry_consumer(int coid, uint32_t *sequence)
+{
+    const struct timespec pause_time = { .tv_sec = 0, .tv_nsec = 50000000L };
+
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        IPCMessage request;
+        IPCResponse response;
+        memset(&request, 0, sizeof(request));
+        memset(&response, 0, sizeof(response));
+        request.message_type = IPC_MSG_GET_STATUS;
+        request.version = IPC_PROTOCOL_VERSION;
+        request.sequence_number = ++(*sequence);
+        request.auth_token = IPC_AUTH_TOKEN;
+        ipc_prepare_message(&request);
+
+        if (MsgSend(coid, &request, sizeof(request),
+                    &response, sizeof(response)) == 0 &&
+            response.message_type == IPC_MSG_GET_STATUS &&
+            response.version == IPC_PROTOCOL_VERSION &&
+            response.sequence_number == request.sequence_number &&
+            response.status == IPC_STATUS_OK &&
+            response.telemetry_consumer_ready != 0U) {
+            printf("[IPC] telemetry consumer handshake completed\n");
+            return 0;
+        }
+        (void)nanosleep(&pause_time, NULL);
+    }
+
+    fprintf(stderr, "[IPC] telemetry consumer did not become ready\n");
+    return -1;
 }
 
 static void print_header(RunMode mode, int faults)
@@ -196,8 +281,9 @@ int main(int argc, char **argv)
     print_header(mode, faults);
 
     int chid = -1, coid = -1, ipc_coid = -1;
-    pid_t broker_pid = -1;
+    pid_t broker_pid = -1, telemetry_pid = -1;
     int sensor_ready = 0, act_ready = 0;
+    int telemetry_drained = 0;
     int started = 0, startup_error = 0;
     int exit_code = EXIT_FAILURE;
 
@@ -235,11 +321,19 @@ int main(int argc, char **argv)
     }
     act_ready = 1;
 
-    /* Broker is a separate QNX process, launched automatically by this app. */
-    broker_pid = start_ipc_broker(argv[0]);
+    /* The broker and telemetry consumer are independent QNX processes.
+     * Start the consumer before sensor production so the bounded broker queue
+     * is drained continuously rather than filling after 16 samples. */
+    broker_pid = start_sibling_process(argv[0], "ipc_security_broker");
     if (broker_pid == -1) goto cleanup;
     ipc_coid = connect_ipc_broker();
     if (ipc_coid == -1) goto cleanup;
+
+    telemetry_pid = start_sibling_process(argv[0], "telemetry_genai_client");
+    if (telemetry_pid == -1) goto cleanup;
+    if (wait_for_telemetry_consumer(ipc_coid, &act.ipc_sequence) == -1)
+        goto cleanup;
+
     actuator_set_ipc_connection(&act, ipc_coid);
     printf("[IPC] connected to security broker (%s)\n", IPC_SERVER_NAME);
 
@@ -298,7 +392,8 @@ int main(int argc, char **argv)
                                   sensor.stats.discarded_on_stop +
                                   act.stats.discarded_after_pop;
         health.deadline_misses = sensor.stats.deadline_misses +
-                                 act.stats.deadline_misses;
+                                 act.stats.deadline_misses +
+                                 act.stats.watchdog_deadline_misses;
         health.max_execution_ns = (uint64_t)(act.stats.max_exec_ms * 1000000.0);
         health.max_response_ns = (uint64_t)(act.stats.max_response_ms * 1000000.0);
         if (ipc_coid != -1 && send_ipc_control(ipc_coid, ++act.ipc_sequence,
@@ -327,6 +422,7 @@ int main(int argc, char **argv)
 
     int pass = !startup_error && !receiver.failed &&
         !sensor.failed && !s->pulse_errors && !a->pulse_errors &&
+        !a->ipc_errors && !a->ipc_rejections &&
         !s->dropped && balanced && !sensor.count &&
         receiver.anomaly == s->anomaly_pulses &&
         receiver.invalid == s->invalid_pulses;
@@ -349,7 +445,8 @@ int main(int argc, char **argv)
     }
 
     int timing = !s->deadline_misses && !s->budget_overruns &&
-        !a->deadline_misses && !a->budget_overruns;
+        !a->deadline_misses && !a->budget_overruns &&
+        !a->watchdog_deadline_misses && !a->watchdog_budget_overruns;
 
     printf("\n");
     printf("+--------------------------------------------------------------+\n");
@@ -368,28 +465,65 @@ int main(int argc, char **argv)
 
     exit_code = pass && timing ? EXIT_SUCCESS : EXIT_FAILURE;
 
-    cleanup:
-        if (ipc_coid != -1) {
-            if (send_ipc_control(ipc_coid, ++act.ipc_sequence,
-                    IPC_MSG_SHUTDOWN, NULL) == 0) {
-                printf("[IPC] broker shutdown requested\n");
-                broker_shutdown_sent = 1;
-            } else {
-                fprintf(stderr, "[IPC] broker shutdown request failed\n");
-            }
-
-            name_close(ipc_coid);
-            ipc_coid = -1;
+cleanup:
+    if (ipc_coid != -1) {
+        if (send_ipc_control(ipc_coid, ++act.ipc_sequence,
+                IPC_MSG_SHUTDOWN, NULL) == 0) {
+            printf("[IPC] broker shutdown requested; telemetry drain started\n");
+            broker_shutdown_sent = 1;
+        } else {
+            fprintf(stderr, "[IPC] broker shutdown request failed\n");
         }
+        (void)name_close(ipc_coid);
+        ipc_coid = -1;
+    }
 
-        if (broker_pid > 0) {
-            int status;
-
-            if (!broker_shutdown_sent)
-                (void)kill(broker_pid, SIGTERM);
-
-            (void)waitpid(broker_pid, &status, 0);
+    if (telemetry_pid > 0) {
+        int child_status = 0;
+        if (!broker_shutdown_sent)
+            (void)kill(telemetry_pid, SIGTERM);
+        int wait_result = wait_for_process(telemetry_pid, 5000U, &child_status);
+        if (wait_result == 1) {
+            fprintf(stderr, "[PROCESS] telemetry consumer drain timed out; terminating\n");
+            terminate_and_reap(telemetry_pid);
+            startup_error = 1;
+            exit_code = EXIT_FAILURE;
+        } else if (wait_result == -1 ||
+                   !WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+            fprintf(stderr, "[PROCESS] telemetry consumer exited unsuccessfully\n");
+            startup_error = 1;
+            exit_code = EXIT_FAILURE;
+        } else {
+            printf("[PROCESS] telemetry consumer exited cleanly\n");
+            telemetry_drained = 1;
         }
+        if (wait_result == -1) terminate_and_reap(telemetry_pid);
+        telemetry_pid = -1;
+    }
+
+    if (broker_pid > 0) {
+        int child_status = 0;
+        if (!broker_shutdown_sent || startup_error || !telemetry_drained)
+            (void)kill(broker_pid, SIGTERM);
+        int wait_result = wait_for_process(broker_pid, 2000U, &child_status);
+        if (wait_result == 1) {
+            fprintf(stderr, "[PROCESS] broker did not stop; forcing termination\n");
+            terminate_and_reap(broker_pid);
+            startup_error = 1;
+            exit_code = EXIT_FAILURE;
+        } else if (wait_result == -1 ||
+                   !WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+            fprintf(stderr, "[PROCESS] broker exited unsuccessfully\n");
+            if (wait_result == -1) terminate_and_reap(broker_pid);
+            startup_error = 1;
+            exit_code = EXIT_FAILURE;
+        } else {
+            printf("[PROCESS] security broker exited cleanly\n");
+        }
+        broker_pid = -1;
+    }
+
+    if (startup_error) exit_code = EXIT_FAILURE;
     if (act_ready) actuator_destroy(&act);
     if (sensor_ready) sensor_destroy(&sensor);
     if (coid != -1) ConnectDetach(coid);

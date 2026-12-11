@@ -39,7 +39,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="src/test/sensor_test.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
+						<entry excluding="src/ipc/ipc_event_client_test.c|src/ipc/ipc_client_test.c|src/ipc/ipc_security_broker.c|src/test/**|src/security/ipc_security_broker.c|src/security/ipc_client_test.c|src/security/ipc_event_client_test.c|src/telemetry/**" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
 					</sourceEntries>
 				</configuration>
 			</storageModule>
@@ -83,7 +83,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="src/test/sensor_test.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
+						<entry excluding="src/ipc/ipc_event_client_test.c|src/ipc/ipc_client_test.c|src/ipc/ipc_security_broker.c|src/test/**|src/security/ipc_security_broker.c|src/security/ipc_client_test.c|src/security/ipc_event_client_test.c|src/telemetry/**" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
 					</sourceEntries>
 				</configuration>
 			</storageModule>
@@ -127,7 +127,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="src/test/sensor_test.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
+						<entry excluding="src/test/**|src/security/ipc_security_broker.c|src/security/ipc_client_test.c|src/security/ipc_event_client_test.c|src/telemetry/**" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
 					</sourceEntries>
 				</configuration>
 			</storageModule>
@@ -171,7 +171,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry excluding="src/test/sensor_test.c" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
+						<entry excluding="src/test/**|src/security/ipc_security_broker.c|src/security/ipc_client_test.c|src/security/ipc_event_client_test.c|src/telemetry/**" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name=""/>
 					</sourceEntries>
 				</configuration>
 			</storageModule>

@@ -5,7 +5,7 @@
 #include <time.h>
 #include <sys/neutrino.h>
 
-/* Shared contract: Member 2 includes this header; agree on these values together. */
+/* Public sensor data contract shared with the actuator subsystem. */
 #define SENSOR_BUFFER_SIZE 8
 #define SENSOR_PERIOD_MS 100
 #define SENSOR_DEADLINE_MS 100
@@ -35,7 +35,7 @@ typedef struct {
 } SensorStats;
 
 typedef struct {
-    /* Module internals: Member 2 should use the public functions below. */
+    /* Internal ring-buffer state; consumers use sensor_pop(). */
     SensorData buffer[SENSOR_BUFFER_SIZE];
     unsigned head, tail, count;
     pthread_mutex_t mutex;
