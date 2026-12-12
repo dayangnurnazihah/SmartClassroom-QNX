@@ -53,18 +53,18 @@
     <booleanAttribute key="com.qnx.tools.ide.qde.core.DO_NOT_UPLOAD_LIBS" value="false"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.DO_UPLOAD" value="true"/>
     <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_LOCAL_NAME.0" value="${workspace_loc:SmartClassroom}/build/x86_64-debug/ipc_security_broker"/>
-    <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_REMOTE_PATH.0" value="/tmp"/>
-    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_STRIP.0" value="true"/>
-    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_UPLOAD.0" value="true"/>
     <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_LOCAL_NAME.1" value="${workspace_loc:SmartClassroom}/build/x86_64-debug/telemetry_genai_client"/>
+    <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_REMOTE_PATH.0" value="/tmp"/>
     <stringAttribute key="com.qnx.tools.ide.qde.core.LIB_REMOTE_PATH.1" value="/tmp"/>
+    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_STRIP.0" value="true"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_STRIP.1" value="true"/>
+    <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_UPLOAD.0" value="true"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.LIB_TO_UPLOAD.1" value="true"/>
     <intAttribute key="com.qnx.tools.ide.qde.core.NUM_UPLOAD_LIBS" value="2"/>
     <listAttribute key="com.qnx.tools.ide.qde.core.SOLIB_PATH"/>
     <listAttribute key="com.qnx.tools.ide.qde.core.SOLIB_PATH_SAVE"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.STRIP_BEFORE_UPLOAD" value="true"/>
-    <stringAttribute key="com.qnx.tools.ide.qde.core.TARGET_ATTR" value="QNX8-VirtualBox"/>
+    <stringAttribute key="com.qnx.tools.ide.qde.core.TARGET_ATTR" value="QNX_Classroom"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.TOOL.all.com.qnx.tools.ide.apsinfo.ui.launch.ApsLaunch" value="false"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.TOOL.all.com.qnx.tools.ide.qde.prio" value="false"/>
     <booleanAttribute key="com.qnx.tools.ide.qde.core.TOOL.run.com.qnx.tools.ide.SystemProfiler.neutrino.ui.launch.logging" value="true"/>
